@@ -1,15 +1,15 @@
 {
-  "version": "2.3",
-  "build": 41,
+  "version": "2.3.1",
+  "build": 42,
   "minimumOS": "14.0",
-  "dmgUrl": "https://github.com/anhnm/shotly/releases/download/v2.3/Shotly-2.3.dmg",
-  "sha256": "898a6ef3770a26427aa7c39c49f59f7a7ef81ca550f3420f9c6394a51315dac1",
-  "size": 2175073,
+  "dmgUrl": "https://github.com/anhnm/shotly/releases/download/v2.3.1/Shotly-2.3.1.dmg",
+  "sha256": "d467c03047cb5609f4b22ea8edc207bb09f2482143711dda4f327ceb481b75fa",
+  "size": 2184818,
   "notes": [
-    "AI bằng Gemini key của anh/chị (Settings → AI): OCR đọc mọi ngôn ngữ và dịch luôn",
-    "Editor → ✦ AI: tự tìm và làm mờ thông tin nhạy cảm (email, SĐT, số thẻ, tên, địa chỉ, mã OTP, API key…)",
-    "Editor → ✦ AI: dịch đè lên ảnh, giữ màu nền, màu chữ, chữ đậm và căn giữa",
-    "Chụp cuộn trang (⌘⇧5)"
+    "Sửa lỗi quét chữ (OCR) không ra kết quả",
+    "OCR luôn báo kết quả: đang đọc, đã copy, không thấy chữ hoặc lỗi",
+    "Sửa lỗi văng app khi thông báo dài",
+    "Gemini quá tải thì tự chuyển sang model nhẹ hơn"
   ],
   "minBuild": 0
 }
