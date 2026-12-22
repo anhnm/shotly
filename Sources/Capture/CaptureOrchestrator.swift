@@ -135,14 +135,26 @@ final class CaptureOrchestrator {
             return
         }
         do {
-            guard let text = try await ScreenCapture.shared.captureAndOCR(),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard let image = try await ScreenCapture.shared.captureRegionImage() else { return }
+            // Usually instant, but macOS can take most of a minute to prepare its text models.
+            let slowNotice = Task {
+                try await Task.sleep(for: .seconds(1))
+                ToastWindow.shared.show(title: "Reading text…", message: "The first time can take up to a minute", systemIcon: "text.viewfinder", duration: 90, on: captureScreen)
+            }
+            defer { slowNotice.cancel() }
+            let text = try await ScreenCapture.shared.recognizeContent(in: image)
+            slowNotice.cancel()
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showNoTextFound()
+                return
+            }
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
             AnalyticsService.track(.ocrCompleted)
             ScreenCapture.shared.playShutterSound()
             if AppPreferences.ocrTranslationEnabled {
+                ToastWindow.shared.dismiss(animated: false)
                 OCRTranslationWindow.shared.show(originalText: text, on: captureScreen)
             } else {
                 OCRTranslationWindow.shared.dismiss()
@@ -155,7 +167,16 @@ final class CaptureOrchestrator {
             }
         } catch {
             print("OCR failed: \(error.localizedDescription)")
+            showOCRFailure(error)
         }
+    }
+
+    private func showNoTextFound() {
+        ToastWindow.shared.show(title: "No text found", message: "Nothing readable in the selection", systemIcon: "text.magnifyingglass", on: captureScreen)
+    }
+
+    private func showOCRFailure(_ error: Error) {
+        ToastWindow.shared.show(title: "OCR failed", message: error.localizedDescription, systemIcon: "exclamationmark.triangle", duration: 5, on: captureScreen)
     }
 
     /// OCR read by Gemini, which handles any language and script. Falls back to on-device OCR on error.
@@ -170,27 +191,31 @@ final class CaptureOrchestrator {
                 return
             }
             OCRTranslationWindow.shared.dismiss()
+            // Gemini takes a few seconds; show that it is working.
+            ToastWindow.shared.show(title: "Reading text…", message: "Gemini is reading the selection", systemIcon: "sparkles", duration: 90, on: captureScreen)
             let text: String
-            var usedFallback = false
+            let message: String
             do {
-                text = try await GeminiService.recognize(image, translatingTo: nil).text
+                let recognition = try await GeminiService.recognize(image, translatingTo: nil)
+                text = recognition.text
+                let language = recognition.language.map { " · \($0)" } ?? ""
+                message = "Read by Gemini\(language). Copied to clipboard"
             } catch {
                 print("Gemini OCR failed: \(error.localizedDescription)")
                 text = try await ScreenCapture.shared.recognizeContent(in: image)
-                usedFallback = true
+                message = "\(error.localizedDescription) Read on this Mac instead."
             }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showNoTextFound()
+                return
+            }
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
-            ToastWindow.shared.show(
-                title: "OCR copied",
-                message: usedFallback ? "Gemini was unavailable; read on this Mac" : "Recognized text copied to clipboard",
-                systemIcon: "doc.on.clipboard",
-                on: captureScreen
-            )
+            ToastWindow.shared.show(title: "OCR copied", message: message, systemIcon: "doc.on.clipboard", duration: 4, on: captureScreen)
         } catch {
             print("OCR failed: \(error.localizedDescription)")
+            showOCRFailure(error)
         }
     }
 

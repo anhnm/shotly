@@ -24,6 +24,9 @@ final class ToastWindow {
             onDismiss: { ToastWindow.shared.dismiss(animated: true) }
         )
         let hostingView = NSHostingView(rootView: toastView)
+        // The panel is sized once; letting the hosting view resize the window while it lays out
+        // wrapping text loops the constraint pass and crashes AppKit.
+        hostingView.sizingOptions = []
         hostingView.setFrameSize(hostingView.fittingSize)
 
         let panel = NSPanel(
@@ -122,7 +125,10 @@ private struct ToastContentView: View {
                 Text(message)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: 300, alignment: .leading)
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")

@@ -5,6 +5,19 @@ All notable changes to Shotly are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-22
+
+### Fixed
+
+- OCR read nothing and gave no message: the captured image was deleted before it was read. It now comes straight from memory
+- OCR always says what happened: reading, copied, no text found, or the error
+- A crash when a notification had a long message
+- Gemini: when the main model is overloaded or hangs, Shotly switches to a lighter one. Saving a key works even while Gemini is busy
+
+### Changed
+
+- Settings → AI no longer has a Model field
+
 ## [2.3] - 2026-11-23
 
 ### Added

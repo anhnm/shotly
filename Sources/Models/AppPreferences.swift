@@ -190,10 +190,6 @@ enum AppPreferences {
 
     // MARK: - AI (Gemini)
     /// Gemini model name; empty means `GeminiService.defaultModel`.
-    static var geminiModel: String {
-        get { UserDefaults.standard.string(forKey: "bs_geminiModel") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "bs_geminiModel") }
-    }
 
     /// Read OCR text and translate it with Gemini instead of on-device Vision and Apple Translation.
     static var aiOCREnabled: Bool {

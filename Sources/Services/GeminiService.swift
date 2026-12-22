@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Security
+import os
 
 /// The user's own Gemini API key, kept in the login keychain.
 enum GeminiKey {
@@ -62,6 +63,8 @@ enum GeminiError: LocalizedError {
     case invalidKey
     case quota
     case blocked
+    case busy
+    case unknownModel(String)
     case server(String)
     case badResponse
 
@@ -71,6 +74,8 @@ enum GeminiError: LocalizedError {
         case .invalidKey: return "Gemini rejected the API key. Check it in Settings → AI."
         case .quota: return "Gemini quota reached. Wait a minute and try again."
         case .blocked: return "Gemini declined to answer for this image."
+        case .busy: return "Gemini is busy right now. Try again in a moment."
+        case .unknownModel(let name): return "Gemini has no model named \"\(name)\". Leave Model empty to use the default."
         case .server(let message): return message
         case .badResponse: return "Gemini returned an answer Shotly could not read."
         }
@@ -82,10 +87,7 @@ enum GeminiError: LocalizedError {
 enum GeminiService {
     static let defaultModel = "gemini-flash-latest"
 
-    static var model: String {
-        let saved = AppPreferences.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return saved.isEmpty ? defaultModel : saved
-    }
+    static var model: String { defaultModel }
 
     /// Whether AI actions can run: a key is saved.
     static var isAvailable: Bool { GeminiKey.isSet }
@@ -208,24 +210,75 @@ enum GeminiService {
         return answer.translations
     }
 
-    /// A tiny request that confirms the key and model work.
+    /// Confirms the key and model by looking the model up. This needs no generation, so it works
+    /// even when the model is overloaded.
     static func test(key: String, model: String) async throws {
-        struct Answer: Decodable { let ok: Bool }
-        let schema: [String: Any] = ["type": "OBJECT", "properties": ["ok": ["type": "BOOLEAN"]], "required": ["ok"]]
-        _ = try await generate(parts: [["text": "Reply with ok = true."]], schema: schema, as: Answer.self, key: key, model: model)
+        let name = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? defaultModel
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(name)") else {
+            throw GeminiError.unknownModel(model)
+        }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { throw GeminiError.unknownModel(model) }
+        guard status == 200 else { throw error(status: status, data: data) }
+    }
+
+    /// Used when the default model stays overloaded.
+    private static let fallbackModel = "gemini-flash-lite-latest"
+
+    private static let primaryRestingUntil = OSAllocatedUnfairLock(initialState: Date.distantPast)
+
+    private static func restPrimary() {
+        primaryRestingUntil.withLock { $0 = Date.now.addingTimeInterval(600) }
     }
 
     // MARK: - Request
 
+    /// Gemini's newest fast model is often overloaded: it either answers 503 at once or hangs.
+    /// A 503 gets one quick retry; a hang is cut short. Either way the lighter model is tried next.
     private static func generate<T: Decodable>(
         parts: [[String: Any]],
         schema: [String: Any],
-        as type: T.Type,
-        key: String? = nil,
-        model: String? = nil
+        as type: T.Type
     ) async throws -> T {
-        guard let key = key ?? GeminiKey.current else { throw GeminiError.noKey }
-        let modelName = (model ?? self.model).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? defaultModel
+        guard let key = GeminiKey.current else { throw GeminiError.noKey }
+        let attempts: [(model: String, delay: Double, timeout: TimeInterval)] = [
+            (defaultModel, 0, 15),
+            (defaultModel, 1.5, 15),
+            (fallbackModel, 0, 45),
+            (fallbackModel, 2, 45),
+        ]
+        var lastError: Error = GeminiError.busy
+        // After the main model failed, go straight to the lighter one for a while.
+        var skipModel: String? = primaryRestingUntil.withLock { $0 > .now } ? defaultModel : nil
+        for attempt in attempts where attempt.model != skipModel {
+            if attempt.delay > 0 { try await Task.sleep(for: .seconds(attempt.delay)) }
+            do {
+                return try await request(parts: parts, schema: schema, as: type, key: key, model: attempt.model, timeout: attempt.timeout)
+            } catch GeminiError.busy {
+                lastError = GeminiError.busy
+                if attempt.model == defaultModel, attempt.delay > 0 { restPrimary() }
+            } catch let error as URLError where error.code == .timedOut {
+                // A hung model rarely recovers within seconds; move on to the next one.
+                lastError = GeminiError.busy
+                skipModel = attempt.model
+                if attempt.model == defaultModel { restPrimary() }
+            }
+        }
+        throw lastError
+    }
+
+    private static func request<T: Decodable>(
+        parts: [[String: Any]],
+        schema: [String: Any],
+        as type: T.Type,
+        key: String,
+        model: String,
+        timeout: TimeInterval
+    ) async throws -> T {
+        let modelName = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? defaultModel
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(modelName):generateContent") else {
             throw GeminiError.badResponse
         }
@@ -237,17 +290,26 @@ enum GeminiService {
                 "responseSchema": schema,
             ],
         ]
-        var request = URLRequest(url: url, timeoutInterval: 60)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            log("\(model): network error \(error.localizedDescription)")
+            throw error
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw error(status: status, data: data) }
 
-        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
+            log("\(model): unreadable envelope \(String(decoding: data.prefix(600), as: UTF8.self))")
+            throw GeminiError.badResponse
+        }
         if envelope.promptFeedback?.blockReason != nil { throw GeminiError.blocked }
         guard let candidate = envelope.candidates?.first else { throw GeminiError.blocked }
         let text = candidate.content?.parts?.compactMap(\.text).joined() ?? ""
@@ -257,6 +319,7 @@ enum GeminiService {
         do {
             return try JSONDecoder().decode(T.self, from: Data(text.utf8))
         } catch {
+            log("\(model): answer did not match schema: \(text.prefix(400))")
             throw GeminiError.badResponse
         }
     }
@@ -275,7 +338,24 @@ enum GeminiService {
         let promptFeedback: Feedback?
     }
 
+    /// Appends a failed request to ~/Library/Logs/Shotly/gemini.log (never the key), so a failure
+    /// can be looked into after the fact.
+    static func log(_ line: String) {
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Shotly")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("gemini.log")
+        let entry = "\(Date().formatted(.iso8601)) \(line)\n"
+        if let handle = try? FileHandle(forWritingTo: file) {
+            handle.seekToEndOfFile()
+            handle.write(Data(entry.utf8))
+            try? handle.close()
+        } else {
+            try? Data(entry.utf8).write(to: file)
+        }
+    }
+
     private static func error(status: Int, data: Data) -> GeminiError {
+        log("HTTP \(status): \(String(decoding: data.prefix(600), as: UTF8.self).replacingOccurrences(of: "\n", with: " "))")
         struct Body: Decodable {
             struct Inner: Decodable { let message: String?; let status: String? }
             let error: Inner?
@@ -285,8 +365,10 @@ enum GeminiService {
         switch status {
         case 400 where message.localizedCaseInsensitiveContains("API key"), 401, 403:
             return .invalidKey
-        case 429:
+        case 429 where message.localizedCaseInsensitiveContains("quota"):
             return .quota
+        case 429, 500, 503, 504:
+            return .busy
         default:
             return .server(message.isEmpty ? "Gemini request failed (HTTP \(status))." : "Gemini: \(message)")
         }

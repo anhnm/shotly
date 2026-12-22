@@ -1315,7 +1315,6 @@ final class ShortcutRecorderNSView: NSView {
 // MARK: - AI
 
 struct AISettingsTab: View {
-    @AppStorage("bs_geminiModel") private var model = ""
     @AppStorage("bs_aiOCREnabled") private var aiOCREnabled = true
     @AppStorage("bs_aiRedactionEnabled") private var aiRedactionEnabled = true
     @State private var keyInput = ""
@@ -1355,13 +1354,6 @@ struct AISettingsTab: View {
                         .font(.caption)
                 }
                 testMessage
-            }
-
-            SettingsRow("Model") {
-                TextField(GeminiService.defaultModel, text: $model)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 230)
-                SettingsNote("Leave empty for \(GeminiService.defaultModel), which follows Google's latest fast model.")
             }
 
             SettingsSeparator()
@@ -1404,7 +1396,7 @@ struct AISettingsTab: View {
                 Text("Checking the key…").font(.caption).foregroundStyle(.secondary)
             }
         case .passed:
-            Label("Gemini answered. AI features are ready.", systemImage: "checkmark.circle")
+            Label("The key works. AI features are ready.", systemImage: "checkmark.circle")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .failed(let message):
@@ -1428,10 +1420,9 @@ struct AISettingsTab: View {
 
     private func test(key: String, onSuccess: (() -> Void)? = nil) {
         testState = .testing
-        let modelName = model.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
             do {
-                try await GeminiService.test(key: key, model: modelName.isEmpty ? GeminiService.defaultModel : modelName)
+                try await GeminiService.test(key: key, model: GeminiService.defaultModel)
                 onSuccess?()
                 testState = .passed
             } catch {

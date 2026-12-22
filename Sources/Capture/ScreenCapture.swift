@@ -63,6 +63,13 @@ final class ScreenCapture {
     // MARK: - Region
 
     func captureRegion() async throws -> URL? {
+        guard let image = try await captureRegionImage() else { return nil }
+        return await writeTemporaryPNG(image)
+    }
+
+    /// The region the user selects, straight from memory. OCR must not go through a temporary file:
+    /// ImageIO reads pixels lazily, so an image whose file is already deleted turns out blank.
+    func captureRegionImage() async throws -> CGImage? {
         guard !isCapturing else { return nil }
         isCapturing = true
         defer { isCapturing = false }
@@ -81,7 +88,7 @@ final class ScreenCapture {
               let cropped = crop(snapshot.image, to: selection.localRect, on: snapshot.screen) else {
             return nil
         }
-        return await writeTemporaryPNG(cropped)
+        return cropped
     }
 
     // MARK: - Scrolling
@@ -124,19 +131,6 @@ final class ScreenCapture {
     }
 
     // MARK: - OCR Region
-
-    func captureAndOCR() async throws -> String? {
-        guard let cgImage = try await captureRegionImage() else { return nil }
-        return try await recognizeContent(in: cgImage)
-    }
-
-    /// A region the user selects, as an image, with no file left behind.
-    func captureRegionImage() async throws -> CGImage? {
-        guard let url = try await captureRegion() else { return nil }
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
 
     /// Text (and QR/barcode payloads) found in `image`.
     func recognizeContent(in image: CGImage) async throws -> String {
